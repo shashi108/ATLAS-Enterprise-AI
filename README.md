@@ -274,13 +274,59 @@ This repository's deployment pattern uses **GitHub Actions + Amazon ECR + an EC2
 | 2 | **Name and tags** | Set the instance name to `atlas-production`. |
 | 3 | **Application and OS Images** | Select an Ubuntu Amazon Machine Image (AMI). |
 | 4 | **Instance type** | Select an instance type appropriate for the application. |
-| 5 | **Network settings** | Enable **Allow HTTPS traffic from the internet** and **Allow HTTP traffic from the internet**. Restrict SSH access to trusted administrator IP addresses. |
+| 5 | **Network settings** | Enable **Allow HTTPS traffic from the internet** and **Allow HTTP traffic from the internet** as required. Restrict SSH access to trusted administrator IP addresses. |
 | 6 | **Configure storage** | Set storage to at least 30 GiB, or an appropriate size for the workload. |
 | 7 | **Launch instance** | Launch the instance and wait for it to reach the running state. |
 | 8 | **Instances** | Open the instance list, select `atlas-production`, and choose **Connect**. |
 | 9 | **Connect** | Follow the EC2 connection instructions to open an SSH session in the AWS console or from a terminal. |
 
 > Public HTTP/HTTPS access is useful for a demo, but application port `8000` should not be exposed directly. Use HTTPS through a reverse proxy or load balancer and restrict security-group rules before real use.
+
+### Install Docker and deployment tools on EC2
+
+Connect to the Ubuntu instance, then install Docker and the utilities used to register the runner and install the AWS CLI:
+
+```bash
+sudo apt update
+sudo apt install -y docker.io curl unzip
+sudo systemctl enable --now docker
+sudo usermod -aG docker ubuntu
+```
+
+Log out and reconnect (or start a new shell with `newgrp docker`) for the group membership to take effect. Verify Docker:
+
+```bash
+docker --version
+docker ps
+```
+
+Docker-group membership grants effectively root-level control of the host. Only add a trusted runner account to this group, and protect the instance and runner accordingly.
+
+Install AWS CLI v2 using the current instructions from AWS. For the x86_64 Ubuntu AMI, the standard installer commands are:
+
+```bash
+curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+unzip awscliv2.zip
+sudo ./aws/install
+aws --version
+```
+
+Use the ARM64 AWS CLI installer instead if you selected an ARM-based EC2 instance type.
+
+### Register the GitHub Actions self-hosted runner
+
+In the GitHub repository, open **Settings → Actions → Runners → New self-hosted runner**, select **Linux**, and follow the current on-screen instructions. GitHub provides the runner download URL, checksum, configuration URL, and a short-lived registration token. Use those current values rather than copying a token or stale runner version into documentation.
+
+Example setup outline (replace placeholders with the current values displayed by GitHub; never commit a registration token):
+
+```bash
+mkdir -p ~/actions-runner && cd ~/actions-runner
+# Run the current download and checksum-verification commands shown by GitHub.
+# Extract the downloaded runner archive as instructed by GitHub.
+./config.sh --url https://github.com/OWNER/REPOSITORY --token <SHORT_LIVED_REGISTRATION_TOKEN>
+```
+
+When prompted, add the `atlas-ec2` label if the workflow uses that label. Configure the runner as a service using the instructions printed by the runner setup, so it starts again after a reboot. Do not paste runner registration tokens into README files, logs, or chat. Restrict which workflows and users can use this privileged runner, and do not run untrusted pull-request code on it.
 
 ### AWS resources
 
@@ -321,7 +367,7 @@ The deployment workflow should:
 | 6. Deploy | Run the deployment job on the trusted EC2 runner, such as `runs-on: [self-hosted, linux, x64, atlas-ec2]`. |
 | 7. Verify | Pull the exact image, replace the container, and verify application health. |
 
-Example deployment commands executed **on the EC2 runner**:
+For an application container that listens on port 8000, bind it to localhost on the EC2 host when a reverse proxy on that host will forward requests:
 
 ```bash
 # IMAGE is the full image URI produced by the build job.
@@ -337,6 +383,20 @@ docker run -d \
 
 > **Deployment caution:** This simple stop-and-replace strategy introduces downtime and does not provide automatic rollback. A successful `docker run` is not proof that the application is healthy; add health-gated deployment and rollback for production.
 
+### Configure application environment
+
+Create `/opt/atlas/.env` on the EC2 host with the application settings required by `.env.example` and `app/config.py`, then restrict access:
+
+```bash
+sudo mkdir -p /opt/atlas
+sudo chown ubuntu:ubuntu /opt/atlas
+chmod 700 /opt/atlas
+# Create/edit /opt/atlas/.env using a secure editor or managed secret-store integration.
+chmod 600 /opt/atlas/.env
+```
+
+GitHub environment secrets are available to workflow jobs only when configured and referenced by the workflow; they are **not automatically copied to EC2 or injected into the container**. Do not place real secrets in workflow output or commit them to the repository.
+
 ### Verify the deployment
 
 | Check | Command |
@@ -346,7 +406,7 @@ docker run -d \
 | Liveness | `curl --fail http://127.0.0.1:8000/health/live` |
 | Readiness | `curl --fail http://127.0.0.1:8000/health/ready` |
 
-The readiness endpoint may fail when required dependencies are unavailable; investigate the response and application logs. Use HTTPS and a reverse proxy/load balancer before opening the app to real users.
+The readiness endpoint may fail when required dependencies are unavailable; investigate the response and application logs. Use HTTPS and a reverse proxy/load balancer before opening the app to real users. Do not add a public inbound rule for port 8000 or share a raw public-IP HTTP URL as the production endpoint.
 
 ## API Reference
 
