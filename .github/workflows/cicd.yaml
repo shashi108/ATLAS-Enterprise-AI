@@ -148,6 +148,7 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE"
 
+
       # ----------------------------------------
       # VALIDATE APPLICATION SECRETS
       # ----------------------------------------
