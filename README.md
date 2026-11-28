@@ -14,11 +14,11 @@
 
 ## Overview
 
-**Atlas Enterprise AI** is a full-stack, educational enterprise knowledge assistant that answers natural-language questions over uploaded organizational documents using retrieval-augmented generation (RAG). It combines a FastAPI backend, LangGraph orchestration, Amazon Bedrock models, Pinecone vector search, and PostgreSQL-backed conversation history with an HTML/CSS/JavaScript interface.
+**Atlas Enterprise AI** is a full-stack, educational enterprise knowledge assistant that answers natural-language questions over uploaded organizational documents using retrieval-augmented generation.
 
-The project demonstrates how to connect document ingestion, grounded question answering, safety checks, human-in-the-loop (HITL) review, operational auditing, and observability into one AI application. It also includes a deployment approach using **Docker, Amazon ECR, Amazon EC2, and GitHub Actions with a self-hosted runner**.
+The project demonstrates how to connect document ingestion, grounded question answering, safety checks, human-in-the-loop (HITL) review, operational auditing, and observability into one AI application.
 
-> **Project status:** Teaching/reference implementation. It is **not production-secure as shipped**: the demo identity context is not a real authentication or authorization system, approval decisions do not automatically execute destructive operations, and production-grade availability and rollback controls must be added separately.
+> **Project status:** Teaching/reference implementation. It is **not production-secure as shipped**: the demo identity context is not a real authentication or authorization system, approval decisions are demonstration data, and operational controls must be added for enterprise use.
 
 ## Key Features
 
@@ -80,7 +80,7 @@ flowchart TD
     API -.->|Configured traces| RIUS[GlassFlow Rius]
 ```
 
-> **Ingestion note:** In the reference implementation, upload completion can perform ingestion synchronously. For larger documents and production traffic, move ingestion to a durable asynchronous worker or job service.
+> **Ingestion note:** In the reference implementation, upload completion can perform ingestion synchronously. For larger documents and production traffic, move ingestion to a durable asynchronous work queue.
 
 ### AWS CI/CD deployment architecture
 
@@ -98,7 +98,7 @@ flowchart LR
     DOCKER --> SERVICES[Bedrock · S3 · Pinecone · PostgreSQL · Rius]
 ```
 
-**Deployment flow:** A commit to `main` triggers GitHub Actions. The CI job runs configured checks; the delivery job builds and pushes an image tagged with the Git commit SHA to ECR. The deployment job runs on the trusted EC2 self-hosted runner, pulls that image, and replaces the application container. The instance needs outbound access to the external services.
+**Deployment flow:** A commit to `main` triggers GitHub Actions. The CI job runs configured checks; the delivery job builds and pushes an image tagged with the Git commit SHA to ECR. The deployment job runs on the EC2 self-hosted runner, pulls the exact image, replaces the container, and verifies its health.
 
 ## Repository Structure
 
@@ -204,7 +204,7 @@ RIUS_DISABLED=false
 RIUS_CAPTURE_CONTENT=false
 ```
 
-For local AWS access, use an appropriate AWS credential provider (for example, an AWS profile or environment credentials). **On EC2, prefer an IAM instance role** and do not put long-lived AWS keys into Docker images or GitHub secrets.
+For local AWS access, use an appropriate AWS credential provider (for example, an AWS profile or environment credentials). **On EC2, prefer an IAM instance role** and do not put long-lived AWS keys in the environment file.
 
 Never commit `.env` or any real secrets. The exact supported variable names are defined in `app/config.py` and `.env.example`; use those files as the source of truth.
 
@@ -214,7 +214,7 @@ Never commit `.env` or any real secrets. The exact supported variable names are 
 python scripts/init_db.py
 ```
 
-Ensure your database is reachable and the schema is initialized before starting the application. The Pinecone index can be created automatically by the indexing path if the configured account permits it.
+Ensure your database is reachable and the schema is initialized before starting the application. The Pinecone index can be created automatically by the indexing path if the configured account permits index creation.
 
 ### 6. Run FastAPI
 
@@ -264,15 +264,33 @@ On Linux, if using an AWS profile instead of environment credentials, provide cr
 
 ## CI/CD Deployment to AWS
 
-This repository's intended deployment pattern uses **GitHub Actions + Amazon ECR + an EC2 self-hosted runner + Docker**.
+This repository's deployment pattern uses **GitHub Actions + Amazon ECR + an EC2 self-hosted runner + Docker**.
+
+### Configure EC2
+
+| Step | Where | Actions |
+| --- | --- | --- |
+| 1 | **EC2 → Launch instance** | Open EC2 and select **Launch instance**. |
+| 2 | **Name and tags** | Set the instance name to `atlas-production`. |
+| 3 | **Application and OS Images** | Select an Ubuntu Amazon Machine Image (AMI). |
+| 4 | **Instance type** | Select an instance type appropriate for the application. |
+| 5 | **Network settings** | Enable **Allow HTTPS traffic from the internet** and **Allow HTTP traffic from the internet**. Restrict SSH access to trusted administrator IP addresses. |
+| 6 | **Configure storage** | Set storage to at least 30 GiB, or an appropriate size for the workload. |
+| 7 | **Launch instance** | Launch the instance and wait for it to reach the running state. |
+| 8 | **Instances** | Open the instance list, select `atlas-production`, and choose **Connect**. |
+| 9 | **Connect** | Follow the EC2 connection instructions to open an SSH session in the AWS console or from a terminal. |
+
+> Public HTTP/HTTPS access is useful for a demo, but application port `8000` should not be exposed directly. Use HTTPS through a reverse proxy or load balancer and restrict security-group rules before real use.
 
 ### AWS resources
 
-1. **ECR:** Create a private repository named `atlas-enterprise-ai` (or choose your own name).
-2. **EC2:** Launch a Linux instance with Docker, AWS CLI, and a GitHub Actions self-hosted runner. Restrict network access and protect the runner.
-3. **EC2 IAM role:** Grant the permissions required to pull ECR images and invoke the application services (Bedrock and the specific S3 bucket). Avoid permanent access keys on the instance.
-4. **GitHub IAM role:** Configure GitHub Actions OIDC for temporary credentials, with permissions to push to the target ECR repository and a trust policy restricted to your repository/branch.
-5. **Runtime configuration:** Store the application environment securely on EC2 (for a basic demo, `/opt/atlas/.env` with restrictive permissions; prefer a managed secret store in production).
+| AWS resource | Purpose |
+| --- | --- |
+| **ECR** | Create a private repository named `atlas-enterprise-ai`, or use another repository name recorded in `ECR_REPOSITORY_NAME`. |
+| **EC2** | Run Docker and the registered GitHub Actions self-hosted runner. Restrict network access and protect the runner. |
+| **EC2 IAM role** | Pull ECR images and invoke required application services, including Bedrock and the configured S3 bucket. Avoid permanent access keys on the instance. |
+| **GitHub IAM role** | Use GitHub Actions OIDC for temporary credentials. Permit pushing only to the target ECR repository and restrict trust to this repository and branch. |
+| **Runtime configuration** | Store application environment variables securely on EC2. For a basic demo, use `/opt/atlas/.env` with restrictive permissions; prefer a managed secret store in production. |
 
 ### GitHub Actions configuration
 
@@ -293,13 +311,15 @@ Add this repository **Secret**:
 
 The deployment workflow should:
 
-1. Trigger on a push to `main` (optionally ignore README-only changes).
-2. Run genuine linting and tests as they are added. A Python syntax check is not a substitute for tests.
-3. Authenticate to AWS using OIDC.
-4. Build the Docker image and tag it with `${{ github.sha }}`.
-5. Push the image to ECR.
-6. Run the deployment job on the trusted EC2 runner (`runs-on: [self-hosted, linux, x64, atlas-ec2]`, if that label is registered).
-7. Pull the exact image, replace the container, and verify application health.
+| Step | Deployment action |
+| --- | --- |
+| 1. Trigger | Run on a push to `main`, optionally ignoring README-only changes. |
+| 2. Test | Run configured linting and real tests. A Python syntax check is not a substitute for tests. |
+| 3. Authenticate | Authenticate to AWS using OIDC. |
+| 4. Build | Build the Docker image and tag it with `${{ github.sha }}`. |
+| 5. Publish | Push the image to ECR. |
+| 6. Deploy | Run the deployment job on the trusted EC2 runner, such as `runs-on: [self-hosted, linux, x64, atlas-ec2]`. |
+| 7. Verify | Pull the exact image, replace the container, and verify application health. |
 
 Example deployment commands executed **on the EC2 runner**:
 
@@ -311,20 +331,20 @@ docker run -d \
   --name atlas-enterprise-ai \
   --restart unless-stopped \
   --env-file /opt/atlas/.env \
-  -p 8000:8000 \
+  -p 127.0.0.1:8000:8000 \
   "$IMAGE"
 ```
 
-> **Deployment caution:** This simple stop-and-replace strategy introduces downtime and does not provide automatic rollback. A successful `docker run` is not proof that the application is healthy; use the readiness endpoint and monitor logs. Avoid running untrusted pull-request code on the self-hosted runner.
+> **Deployment caution:** This simple stop-and-replace strategy introduces downtime and does not provide automatic rollback. A successful `docker run` is not proof that the application is healthy; add health-gated deployment and rollback for production.
 
 ### Verify the deployment
 
-```bash
-docker ps
-docker logs --tail 100 atlas-enterprise-ai
-curl --fail http://127.0.0.1:8000/health/live
-curl --fail http://127.0.0.1:8000/health/ready
-```
+| Check | Command |
+| --- | --- |
+| Container status | `docker ps` |
+| Container logs | `docker logs --tail 100 atlas-enterprise-ai` |
+| Liveness | `curl --fail http://127.0.0.1:8000/health/live` |
+| Readiness | `curl --fail http://127.0.0.1:8000/health/ready` |
 
 The readiness endpoint may fail when required dependencies are unavailable; investigate the response and application logs. Use HTTPS and a reverse proxy/load balancer before opening the app to real users.
 
@@ -405,11 +425,11 @@ Keep the documentation links aligned with the files included in your repository.
 
 ## Project Scope
 
-The project does **not** require Node.js, Kubernetes, Terraform, Amazon SQS, AWS RDS, or an MCP server. The reference application uses a demonstration principal rather than real authentication. HITL approval is a decision-recording workflow, not an automated action executor.
+The project does **not** require Node.js, Kubernetes, Terraform, Amazon SQS, AWS RDS, or an MCP server. The reference application uses a demonstration principal rather than real authentication. HITL approvals are demonstration workflow state and do not perform real destructive actions.
 
 ## Contributing
 
-Issues and pull requests are welcome where enabled. For substantial changes, describe the motivation, implementation approach, testing performed, and any infrastructure or configuration impact. Never include credentials or private organizational documents in a pull request.
+Issues and pull requests are welcome where enabled. For substantial changes, describe the motivation, implementation approach, testing performed, and any infrastructure or configuration impact. Never commit secrets or credentials.
 
 ## License
 
